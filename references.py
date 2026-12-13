@@ -243,6 +243,155 @@ DM_ACCEL_FACTOR = Ref(
 
 
 # ===========================================================================
+# 10. INDEXER PERFORMANCE (single instance, reference hardware)
+# ===========================================================================
+# OFFICIAL — public Splunk docs (Capacity Planning / Reference Hardware).
+# An indexer on reference hardware:
+#   - ingests up to ~300 GB/day while serving a standard search load
+#   - max indexing throughput ~20 MB/s (~1700 GB/day) excluding search
+#   - indexing: up to 4-6 cores per pipeline set
+# These values act as bounds for the topology recommendation.
+INDEXER_INGEST_REFERENCE_GB_DAY = Ref(
+    300.0, "OFFICIAL",
+    "Reference indexer: up to ~300 GB/day with standard search load",
+)
+INDEXER_MAX_INDEXING_GB_DAY = Ref(
+    1700.0, "OFFICIAL",
+    "Max indexing throughput ~20 MB/s (~1700 GB/day), indexing only",
+)
+INDEXER_CORES_PER_PIPELINE = Ref(
+    5.0, "OFFICIAL",
+    "~4-6 cores per indexing pipeline set (median value 5)",
+)
+
+
+# ===========================================================================
+# 11. NETWORK LATENCY (deployment foundations)
+# ===========================================================================
+# OFFICIAL — public Splunk docs (foundations / network). Network
+# constraints to respect, especially for multisite.
+NET_MIN_BANDWIDTH_GBPS = Ref(
+    1.0, "OFFICIAL",
+    "Minimum 1 Gbps bandwidth between components",
+)
+NET_LATENCY_SH_TO_SH_MS = Ref(
+    200.0, "OFFICIAL",
+    "Search head to search head latency (SHC): < 200 ms",
+)
+NET_LATENCY_IDX_TO_IDX_MS = Ref(
+    100.0, "OFFICIAL",
+    "Indexer to indexer latency (replication): < 100 ms",
+)
+
+
+# ===========================================================================
+# 12. VIRTUALISATION
+# ===========================================================================
+# OFFICIAL — public Splunk docs. Virtualisation impact on performance.
+VIRT_INDEXER_PERF_PENALTY = Ref(
+    0.125, "OFFICIAL",
+    "Virtualised indexer ~10-15% slower than bare-metal (median 12.5%)",
+)
+VIRT_IOPS_PER_INDEXER_SSD = Ref(
+    4000.0, "OFFICIAL",
+    "SSD-level ~4000 IOPS per indexer to size a shared storage array",
+)
+
+
+# ===========================================================================
+# 13. CLUSTERING / TOPOLOGY RULES
+# ===========================================================================
+# OFFICIAL — public Splunk docs (Managing Indexers and Clusters).
+# Single-site: min peers = RF; best practice RF+1.
+# Multisite: min 2 peers per site.
+CLUSTER_MIN_PEERS_SINGLESITE_IS_RF = Ref(
+    1.0, "OFFICIAL",
+    "Single-site: minimum number of peers = RF",
+)
+CLUSTER_BEST_PRACTICE_PEERS_SINGLESITE = Ref(
+    1.0, "OFFICIAL",
+    "Single-site best practice: RF + 1 peers (fault tolerance)",
+)
+CLUSTER_MIN_PEERS_PER_SITE_MULTISITE = Ref(
+    2.0, "OFFICIAL",
+    "Multisite: minimum 2 peers per site",
+)
+
+
+# ===========================================================================
+# 14. REFERENCE RAM — COURSE 9.x vs CURRENT DOCS DISCREPANCY
+# ===========================================================================
+# The Architecting Splunk 9.x course material states 12 GB RAM for the
+# reference indexer and search head. The current public Splunk documentation
+# (reference hardware, verified) states 32 GB.
+# DECISION: default 32 GB (current docs), 12 GB kept as an annotation.
+RAM_INDEXER_REFERENCE_COURSE_9X = Ref(
+    12.0, "COURSE-9X",
+    "Architecting 9.x course: 12 GB RAM for reference indexer/SH "
+    "(current public docs state 32 GB, which is the default used here)",
+)
+
+
+# ===========================================================================
+# 15. ARCHITECTURE RECOMMENDATION TABLE (volume x users)
+# ===========================================================================
+# Working reference: Architecting Splunk 9.x course material, "Daily
+# Indexing Volume Guidelines" slide. REWORDED here (no verbatim copy),
+# aligned with the public Splunk Validated Architectures (SVA). Returns
+# (num_search_heads, num_indexers) for a daily-volume x total-users cross.
+#
+# Structure: matrix[volume_bucket][user_bucket] = (search_heads, indexers).
+# sh=0 means a single combined instance (SH+indexer co-located).
+# Beyond the bounds (>3 TB or >48 users), the parametric calculation takes
+# over (see topology_engine).
+ARCHITECTURE_TABLE_SOURCE = (
+    "COURSE-9X",
+    "'Daily Indexing Volume Guidelines' table from the Architecting Splunk "
+    "9.x course, reworded and aligned with the public Splunk Validated "
+    "Architectures (SVA). Indicative values, to be cross-checked against "
+    "the parametric calculation.",
+)
+
+# Daily volume buckets (GB/day), ascending.
+ARCH_VOLUME_BUCKETS_GB = [2, 300, 600, 1024, 2048, 3072]
+# Total-user buckets, ascending.
+ARCH_USER_BUCKETS = [4, 8, 16, 24, 48]
+
+# matrix[volume_bucket][user_bucket] = (search_heads, indexers)
+# sh=0 => combined instance.
+ARCHITECTURE_TABLE = {
+    2: {4: (0, 1), 8: (0, 1), 16: (1, 1), 24: (1, 1), 48: (1, 2)},
+    300: {4: (0, 1), 8: (1, 1), 16: (1, 1), 24: (1, 2), 48: (1, 2)},
+    600: {4: (1, 2), 8: (1, 2), 16: (1, 3), 24: (1, 3), 48: (2, 4)},
+    1024: {4: (1, 3), 8: (1, 3), 16: (2, 4), 24: (2, 6), 48: (2, 7)},
+    2048: {4: (1, 7), 8: (1, 8), 16: (2, 10), 24: (2, 12), 48: (3, 14)},
+    3072: {4: (1, 10), 8: (1, 12), 16: (2, 15), 24: (3, 18), 48: (3, 21)},
+}
+
+
+def lookup_architecture_table(daily_volume_gb: float, total_users: int):
+    """Return (sh, idx, in_bounds) from the reference table.
+
+    in_bounds=False when the volume or user count exceeds the table bounds
+    (the parametric calculation must then take over).
+    """
+    vol_bucket = None
+    for b in ARCH_VOLUME_BUCKETS_GB:
+        if daily_volume_gb <= b:
+            vol_bucket = b
+            break
+    user_bucket = None
+    for b in ARCH_USER_BUCKETS:
+        if total_users <= b:
+            user_bucket = b
+            break
+    if vol_bucket is None or user_bucket is None:
+        return None, None, False
+    sh, idx = ARCHITECTURE_TABLE[vol_bucket][user_bucket]
+    return sh, idx, True
+
+
+# ===========================================================================
 # Aggregates used by the UI to display the assumptions table.
 # ===========================================================================
 def all_references() -> Dict[str, Ref]:
@@ -260,6 +409,14 @@ def all_references() -> Dict[str, Ref]:
         "CPU per concurrent search": CPU_CORES_PER_CONCURRENT_SEARCH,
         "SHC min members": SHC_MIN_MEMBERS,
         "DM accel tsidx factor": DM_ACCEL_FACTOR,
+        "Indexer reference ingest": INDEXER_INGEST_REFERENCE_GB_DAY,
+        "Indexer max indexing": INDEXER_MAX_INDEXING_GB_DAY,
+        "Max SH-SH latency (ms)": NET_LATENCY_SH_TO_SH_MS,
+        "Max indexer-indexer latency (ms)": NET_LATENCY_IDX_TO_IDX_MS,
+        "Min bandwidth (Gbps)": NET_MIN_BANDWIDTH_GBPS,
+        "Virtualisation perf penalty": VIRT_INDEXER_PERF_PENALTY,
+        "IOPS/indexer SSD (shared array)": VIRT_IOPS_PER_INDEXER_SSD,
+        "RAM indexer/SH (course 9.x)": RAM_INDEXER_REFERENCE_COURSE_9X,
     }
 
 
