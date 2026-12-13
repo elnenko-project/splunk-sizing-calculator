@@ -245,3 +245,194 @@ def export_pdf(res: SizingResult, path: str) -> str:
 
     doc.build(story)
     return path
+
+
+# ===========================================================================
+# ARCHITECTURE RECOMMENDATION EXPORT (topology_engine)
+# ===========================================================================
+def architecture_to_dict(arch) -> Dict[str, Any]:
+    """Serialise an ArchitectureResult (topology_engine) to a JSON dict."""
+    from dataclasses import asdict as _asdict
+    req = arch.req
+    return {
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "requirements": _asdict(req),
+        "topology": _asdict(arch.topology),
+        "sizing": _asdict(arch.sizing),
+        "components": [_asdict(c) for c in arch.components],
+        "network": _asdict(arch.network),
+        "warnings": arch.warnings,
+        "notes": arch.notes,
+        "suggested_rf": arch.suggested_rf,
+        "suggested_sf": arch.suggested_sf,
+        "suggested_rf_origin": arch.suggested_rf_origin,
+        "suggested_sf_origin": arch.suggested_sf_origin,
+    }
+
+
+def export_architecture_json_str(arch) -> str:
+    return json.dumps(architecture_to_dict(arch), indent=2, ensure_ascii=False)
+
+
+def export_architecture_json(arch, path: str) -> str:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(architecture_to_dict(arch), f, indent=2, ensure_ascii=False)
+    return path
+
+
+def export_architecture_pdf(arch, path: str) -> str:
+    """PDF report of the architecture recommendation."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import cm
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import (
+        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak,
+    )
+
+    def esc(s: str) -> str:
+        return (str(s).replace("&", "&amp;")
+                .replace("<", "&lt;").replace(">", "&gt;"))
+
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(
+        "AH1", parent=styles["Heading1"],
+        textColor=colors.HexColor("#0b3d59"), spaceAfter=6))
+    styles.add(ParagraphStyle(
+        "AH2", parent=styles["Heading2"],
+        textColor=colors.HexColor("#11688f"), spaceBefore=10, spaceAfter=4))
+    small = ParagraphStyle("asmall", parent=styles["Normal"], fontSize=8,
+                           textColor=colors.HexColor("#555555"))
+    note = ParagraphStyle("anote", parent=styles["Normal"], fontSize=9,
+                          leading=12)
+
+    doc = SimpleDocTemplate(path, pagesize=A4,
+                            leftMargin=1.6*cm, rightMargin=1.6*cm,
+                            topMargin=1.6*cm, bottomMargin=1.6*cm,
+                            title="Splunk architecture recommendation")
+    story = []
+    req, topo, sz = arch.req, arch.topology, arch.sizing
+
+    story.append(Paragraph("Splunk architecture recommendation", styles["AH1"]))
+    story.append(Paragraph(
+        f"Generated on {datetime.now().strftime('%Y-%m-%d at %H:%M')}", small))
+    story.append(Spacer(1, 8))
+
+    # Topology
+    story.append(Paragraph(
+        f"Recommended topology: {esc(topo.code)} - {esc(topo.name)}",
+        styles["AH2"]))
+    for r in topo.rationale:
+        story.append(Paragraph(f"&bull; {esc(r)}", note))
+        story.append(Spacer(1, 2))
+
+    # Requirements
+    story.append(Paragraph("Requirements", styles["AH2"]))
+    vol = req.daily_volume_gb
+    vol_disp = f"{vol/1024:.2f} TB/day" if vol >= 1024 else f"{vol:.0f} GB/day"
+    req_rows = [
+        ["Daily volume", vol_disp],
+        ["Total users", str(req.total_users)],
+        ["Concurrent searches", str(req.concurrent_searches)],
+        ["Indexing HA", "Yes" if req.needs_ha_indexing else "No"],
+        ["Search HA (SHC)", "Yes" if req.needs_ha_search else "No"],
+        ["Multisite DR", "Yes" if req.needs_dr_multisite else "No"],
+        ["Number of sites", str(req.num_sites)],
+        ["Enterprise Security", "Yes" if req.use_es else "No"],
+        ["ITSI", "Yes" if req.use_itsi else "No"],
+        ["Virtualised", "Yes" if req.virtualized else "No"],
+        ["SmartStore", "Yes" if req.smartstore else "No"],
+    ]
+    t = Table(req_rows, colWidths=[6*cm, 11*cm])
+    t.setStyle(TableStyle([
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+        ("TEXTCOLOR", (0, 0), (0, -1), colors.HexColor("#0b3d59")),
+        ("ROWBACKGROUNDS", (0, 0), (-1, -1),
+         [colors.white, colors.HexColor("#f2f7fa")]),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+    ]))
+    story.append(t)
+
+    # Sizing comparison
+    story.append(Paragraph("SH / indexer sizing", styles["AH2"]))
+    lk_sh = "-" if not sz.lookup_in_bounds else sz.lookup_sh
+    lk_idx = "-" if not sz.lookup_in_bounds else sz.lookup_idx
+    sz_rows = [
+        ["Method", "Search heads", "Indexers"],
+        ["Reference table (SVA)", str(lk_sh), str(lk_idx)],
+        ["Parametric calculation", str(sz.param_sh), str(sz.param_idx)],
+        ["CHOSEN", str(sz.chosen_sh), str(sz.chosen_idx)],
+    ]
+    t2 = Table(sz_rows, colWidths=[9*cm, 4*cm, 4*cm])
+    t2.setStyle(TableStyle([
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#11688f")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTNAME", (0, 3), (-1, 3), "Helvetica-Bold"),
+        ("BACKGROUND", (0, 3), (-1, 3), colors.HexColor("#eaf3f8")),
+        ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#cccccc")),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(t2)
+    story.append(Paragraph(f"Chosen method: {esc(sz.chosen_method)}", small))
+
+    # Components
+    story.append(Paragraph("Components & compute", styles["AH2"]))
+    comp_rows = [["Role", "Count", "vCPU", "RAM", "Source"]]
+    for c in arch.components:
+        comp_rows.append([c.role, str(c.count), str(c.vcpu_each),
+                          f"{c.ram_gb_each} GB", c.source])
+    t3 = Table(comp_rows, colWidths=[6*cm, 1.5*cm, 2*cm, 2.5*cm, 5*cm])
+    t3.setStyle(TableStyle([
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#11688f")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1),
+         [colors.white, colors.HexColor("#f2f7fa")]),
+        ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#cccccc")),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(t3)
+    tot_vcpu = sum(c.count * c.vcpu_each for c in arch.components)
+    tot_ram = sum(c.count * c.ram_gb_each for c in arch.components)
+    tot_hosts = sum(c.count for c in arch.components)
+    story.append(Paragraph(
+        f"Total: {tot_hosts} hosts, {tot_vcpu} vCPU, {tot_ram} GB RAM.", small))
+
+    story.append(PageBreak())
+
+    # Network
+    story.append(Paragraph("Network constraints", styles["AH2"]))
+    for n in arch.network.notes:
+        story.append(Paragraph(f"&bull; {esc(n)}", note))
+        story.append(Spacer(1, 2))
+
+    # Warnings
+    if arch.warnings:
+        story.append(Paragraph("Alerts & checks", styles["AH2"]))
+        for w in arch.warnings:
+            story.append(Paragraph(
+                f'<font color="#c77700"><b>[ALERT]</b></font> {esc(w)}', note))
+            story.append(Spacer(1, 3))
+
+    # Notes
+    story.append(Paragraph("Notes", styles["AH2"]))
+    for n in arch.notes:
+        story.append(Paragraph(f"&bull; {esc(n)}", note))
+        story.append(Spacer(1, 2))
+
+    story.append(Spacer(1, 10))
+    story.append(Paragraph(
+        "Sources: public Splunk documentation (Capacity Planning, Reference "
+        "Hardware, Managing Indexers and Clusters, Splunk Validated "
+        "Architectures) and annotated field rules. Indicative values to be "
+        "cross-checked against a test on real data.", small))
+
+    doc.build(story)
+    return path
